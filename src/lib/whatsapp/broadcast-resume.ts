@@ -23,6 +23,7 @@ import {
   type BroadcastPlan,
 } from '@/lib/whatsapp/broadcast-core';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import { decodeFrozenParams } from '@/lib/broadcast-template-slots';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils';
 
@@ -251,14 +252,18 @@ export async function planBroadcastResume(
     headerMediaUrl: typeof (broadcast.audience_filter as Record<string, unknown> | null)?.headerMediaUrl === 'string'
       ? (broadcast.audience_filter as Record<string, string>).headerMediaUrl
       : undefined,
-    planned: slice.map((row) => ({
-      recipientRowId: row.id,
-      contactId: row.contact_id,
-      phone: sanitizePhoneForMeta(contactPhone(row) ?? ''),
-      params: Array.isArray(row.template_params)
-        ? row.template_params.filter((p): p is string => typeof p === 'string')
-        : [],
-    })),
+    planned: slice.map((row) => {
+      // Array (body-only) or { body, headerText?, buttonParams? }.
+      const frozen = decodeFrozenParams(row.template_params);
+      return {
+        recipientRowId: row.id,
+        contactId: row.contact_id,
+        phone: sanitizePhoneForMeta(contactPhone(row) ?? ''),
+        params: frozen.body,
+        headerText: frozen.headerText,
+        buttonParams: frozen.buttonParams,
+      };
+    }),
     rejected: 0,
   };
 

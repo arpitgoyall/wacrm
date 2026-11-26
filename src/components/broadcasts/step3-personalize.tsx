@@ -14,6 +14,12 @@ import {
 } from '@/components/ui/select';
 import { ArrowLeft, ArrowRight, Eye, ImageIcon, Loader2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
+import {
+  HEADER_VAR_KEY,
+  buttonVarKey,
+  templateExtraSlots,
+} from '@/lib/broadcast-template-slots';
+import { resolveMapping } from '@/hooks/use-broadcast-sending';
 
 type VariableType = 'static' | 'field' | 'custom_field' | 'deal' | 'csv_column';
 
@@ -143,6 +149,38 @@ export function Step3Personalize({
     return [...new Set(matches)].sort();
   }, [template.body_text]);
 
+  const extraSlots = useMemo(() => templateExtraSlots(template), [template]);
+
+  /**
+   * Every value the user must map: body {{N}}, then the TEXT header's
+   * {{1}}, then each dynamic URL button's {{1}} suffix. All share the
+   * same mapping card and live in `variables` under their slot key.
+   */
+  const slots = useMemo<
+    { key: string; badge: string; hint?: string }[]
+  >(() => {
+    const list: { key: string; badge: string; hint?: string }[] =
+      placeholders.map((p) => ({
+        key: p.replace(/^\{\{|\}\}$/g, ''),
+        badge: p,
+      }));
+    if (extraSlots.headerVar) {
+      list.push({
+        key: HEADER_VAR_KEY,
+        badge: t('personalize.headerVarBadge'),
+        hint: template.header_content ?? undefined,
+      });
+    }
+    for (const b of extraSlots.buttonSlots) {
+      list.push({
+        key: buttonVarKey(b.index),
+        badge: t('personalize.buttonVarBadge', { text: b.text }),
+        hint: b.url,
+      });
+    }
+    return list;
+  }, [placeholders, extraSlots, template.header_content, t]);
+
   // Templates with an IMAGE/VIDEO/DOCUMENT header need a media URL at
   // send time — Meta requires the media component on every delivery and
   // rejects the broadcast without it. The field is hidden for text-only
@@ -178,20 +216,19 @@ export function Step3Personalize({
    */
   const unmappedKeys = useMemo(() => {
     const missing: string[] = [];
-    for (const placeholder of placeholders) {
-      const key = placeholder.replace(/^\{\{|\}\}$/g, '');
+    for (const { key, badge } of slots) {
       const mapping = variables[key];
       if (!mapping || !mapping.value?.trim()) {
-        missing.push(placeholder);
+        missing.push(badge);
       } else if ((audience.type === 'csv' && mapping.type !== 'static' && mapping.type !== 'csv_column') ||
         (audience.type !== 'csv' && mapping.type === 'csv_column') ||
         (audience.type !== 'stages' && mapping.type === 'deal') ||
         (mapping.type === 'csv_column' && !audience.csvColumns?.includes(mapping.value))) {
-        missing.push(placeholder);
+        missing.push(badge);
       }
     }
     return missing;
-  }, [placeholders, variables, audience.type, audience.csvColumns]);
+  }, [slots, variables, audience.type, audience.csvColumns]);
 
   function updateVariable(key: string, patch: Partial<VariableMapping>) {
     const current = variables[key] ?? { type: 'static' as VariableType, value: '' };
@@ -205,43 +242,51 @@ export function Step3Personalize({
    * Substitute placeholders using the first real contact where
    * possible. Placeholders keyed by "{{N}}" map to variable key "N".
    */
-  const previewText = useMemo(() => {
+  const preview = useMemo(() => {
     const contact = firstContact ?? SAMPLE_CONTACT;
     const customValues = firstContact
       ? firstContactCustomValues
       : new Map<string, string>();
 
-    let text = template.body_text;
+    const valueFor = (key: string): string => {
+      const mapping = variables[key];
+      if (!mapping || !mapping.value) return '';
+      return resolveMapping(
+        mapping,
+        contact,
+        customValues,
+        firstDeal ?? undefined,
+        audience.csvContacts?.[0]?.columns
+      );
+    };
+
+    let body = template.body_text;
     for (const placeholder of placeholders) {
       const key = placeholder.replace(/^\{\{|\}\}$/g, '');
-      const mapping = variables[key];
-      let replacement = '';
-
-      if (mapping) {
-        if (mapping.type === 'static' && mapping.value) {
-          replacement = mapping.value;
-        } else if (mapping.type === 'field' && mapping.value) {
-          const fieldMap: Record<string, string | undefined> = {
-            name: contact.name,
-            phone: contact.phone,
-            email: contact.email,
-            company: contact.company,
-          };
-          replacement = fieldMap[mapping.value] ?? '';
-        } else if (mapping.type === 'custom_field' && mapping.value) {
-          replacement = customValues.get(mapping.value) ?? '';
-        } else if (mapping.type === 'deal' && mapping.value) {
-          replacement = String(firstDeal?.[mapping.value] ?? '');
-        } else if (mapping.type === 'csv_column' && mapping.value) {
-          replacement = audience.csvContacts?.[0]?.columns?.[mapping.value] ?? '';
-        }
-        if (mapping.type !== 'static' && !replacement.trim()) replacement = mapping.fallback ?? '';
-      }
-      text = text.replaceAll(placeholder, replacement || placeholder);
+      body = body.replaceAll(placeholder, valueFor(key) || placeholder);
     }
-    return text;
+
+    const header =
+      template.header_type === 'text' && template.header_content
+        ? extraSlots.headerVar
+          ? template.header_content.replace(
+              /\{\{1\}\}/g,
+              valueFor(HEADER_VAR_KEY) || '{{1}}'
+            )
+          : template.header_content
+        : null;
+
+    const buttons = extraSlots.buttonSlots.map((b) => ({
+      text: b.text,
+      url: b.url.replace(/\{\{1\}\}/g, valueFor(buttonVarKey(b.index)) || '{{1}}'),
+    }));
+
+    return { header, body, buttons };
   }, [
     template.body_text,
+    template.header_type,
+    template.header_content,
+    extraSlots,
     variables,
     placeholders,
     firstContact,
@@ -305,27 +350,31 @@ export function Step3Personalize({
         </div>
       )}
 
-      {placeholders.length === 0 && !mediaHeaderType ? (
+      {slots.length === 0 && !mediaHeaderType ? (
         <div className="rounded-xl border border-border bg-card/50 p-6 text-center">
           <p className="text-sm text-muted-foreground">
             {t('personalize.noPreview')}
           </p>
         </div>
-      ) : placeholders.length === 0 ? null : (
+      ) : slots.length === 0 ? null : (
         <div className="space-y-4">
-          {placeholders.map((placeholder) => {
-            const key = placeholder.replace(/^\{\{|\}\}$/g, '');
+          {slots.map(({ key, badge, hint }) => {
             const mapping = variables[key] ?? { type: 'static', value: '' };
 
             return (
               <div
-                key={placeholder}
+                key={key}
                 className="rounded-xl border border-border bg-card/50 p-4"
               >
-                <div className="mb-3 flex items-center gap-2">
+                <div className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
                   <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-mono font-medium text-primary">
-                    {placeholder}
+                    {badge}
                   </span>
+                  {hint && (
+                    <span className="min-w-0 truncate text-xs text-muted-foreground" title={hint}>
+                      {hint}
+                    </span>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -455,9 +504,22 @@ export function Step3Personalize({
         </div>
         <div className="rounded-lg bg-[#0e1a12] p-3">
           <div className="ml-auto max-w-[85%] rounded-lg bg-primary/30 px-3 py-2 shadow-sm">
+            {preview.header && (
+              <p className="mb-1 text-sm font-semibold text-primary">
+                {preview.header}
+              </p>
+            )}
             <p className="whitespace-pre-wrap text-sm text-primary">
-              {previewText}
+              {preview.body}
             </p>
+            {preview.buttons.map((b) => (
+              <p
+                key={b.text + b.url}
+                className="mt-2 border-t border-primary/20 pt-2 text-xs break-all text-primary/80"
+              >
+                <span className="font-medium">{b.text}</span> → {b.url}
+              </p>
+            ))}
           </div>
         </div>
       </div>

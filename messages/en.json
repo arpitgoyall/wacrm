@@ -883,6 +883,8 @@
         "subtitle": "Map your template variables to contact fields or provide static values.",
         "headerImage": "Header Image",
         "headerImageDesc": "This template requires a header image.",
+        "headerVarBadge": "Header '{{1}}'",
+        "buttonVarBadge": "Button \"{text}\" '{{1}}'",
         "imageUrl": "Image URL",
         "imageUrlPlaceholder": "https://example.com/image.jpg",
         "variables": "Variables",

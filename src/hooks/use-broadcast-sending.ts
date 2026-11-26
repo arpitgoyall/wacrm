@@ -6,6 +6,12 @@ import { useAuth } from '@/hooks/use-auth';
 import { BATCH_SEND_ATTEMPTS, batchRetryDelayMs } from '@/lib/broadcast-retry';
 import { normalizeKey } from '@/lib/contacts/dedupe';
 import { createdRange, isInCreatedRange } from '@/lib/broadcast-date-filter';
+import {
+  HEADER_VAR_KEY,
+  decodeFrozenParams,
+  encodeFrozenParams,
+  isBodyVarKey,
+} from '@/lib/broadcast-template-slots';
 import { Contact, MessageTemplate } from '@/types';
 
 export type CustomFieldOperator = 'is' | 'is_not' | 'contains';
@@ -107,38 +113,68 @@ export function resolveVariables(
   deal?: Record<string, unknown>,
   csvColumns?: Record<string, string>
 ): string[] {
-  // Keys are typically "1","2",... — numeric-aware sort keeps
-  // {{1}} before {{10}}.
-  const keys = Object.keys(variables).sort((a, b) => {
-    const an = Number(a);
-    const bn = Number(b);
-    if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
-    return a.localeCompare(b);
-  });
+  // Body keys are "1","2",… — numeric sort keeps {{1}} before {{10}}.
+  // Header/button slots (header_1, button_N) are resolved separately by
+  // resolveExtraParams and must never leak into the body array.
+  const keys = Object.keys(variables)
+    .filter(isBodyVarKey)
+    .sort((a, b) => Number(a) - Number(b));
 
-  return keys.map((key) => {
-    const v = variables[key];
-    if (v.type === 'static') return v.value;
+  return keys.map((key) =>
+    resolveMapping(variables[key], contact, customValues, deal, csvColumns)
+  );
+}
 
-    let resolved = '';
+/** Resolves one mapping for one contact, applying its fallback. */
+export function resolveMapping(
+  v: VariableMapping,
+  contact: Contact,
+  customValues?: Map<string, string>,
+  deal?: Record<string, unknown>,
+  csvColumns?: Record<string, string>
+): string {
+  if (v.type === 'static') return v.value;
 
-    if (v.type === 'field') {
-      const fieldMap: Record<string, string | undefined> = {
-        name: contact.name,
-        phone: contact.phone,
-        email: contact.email,
-        company: contact.company,
-      };
-      resolved = fieldMap[v.value] ?? '';
-    } else if (v.type === 'deal') {
-      resolved = String(deal?.[v.value] ?? '');
-    } else if (v.type === 'csv_column') {
-      resolved = csvColumns?.[v.value] ?? '';
-    } else {
-      resolved = customValues?.get(v.value) ?? '';
-    }
-    return resolved.trim() ? resolved : (v.fallback ?? '');
-  });
+  let resolved = '';
+  if (v.type === 'field') {
+    const fieldMap: Record<string, string | undefined> = {
+      name: contact.name,
+      phone: contact.phone,
+      email: contact.email,
+      company: contact.company,
+    };
+    resolved = fieldMap[v.value] ?? '';
+  } else if (v.type === 'deal') {
+    resolved = String(deal?.[v.value] ?? '');
+  } else if (v.type === 'csv_column') {
+    resolved = csvColumns?.[v.value] ?? '';
+  } else {
+    resolved = customValues?.get(v.value) ?? '';
+  }
+  return resolved.trim() ? resolved : (v.fallback ?? '');
+}
+
+/** Per-contact TEXT-header and dynamic-URL-button values. */
+export function resolveExtraParams(
+  variables: Record<string, VariableMapping>,
+  contact: Contact,
+  customValues?: Map<string, string>,
+  deal?: Record<string, unknown>,
+  csvColumns?: Record<string, string>
+): { headerText?: string; buttonParams?: Record<number, string> } {
+  const out: { headerText?: string; buttonParams?: Record<number, string> } = {};
+  const header = variables[HEADER_VAR_KEY];
+  if (header) {
+    const value = resolveMapping(header, contact, customValues, deal, csvColumns).trim();
+    if (value) out.headerText = value;
+  }
+  for (const [key, mapping] of Object.entries(variables)) {
+    const match = /^button_(\d+)$/.exec(key);
+    if (!match) continue;
+    const value = resolveMapping(mapping, contact, customValues, deal, csvColumns).trim();
+    if (value) (out.buttonParams ??= {})[Number(match[1])] = value;
+  }
+  return out;
 }
 
 /**
@@ -499,16 +535,23 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
       }
       const csvByPhone = new Map((payload.audience.csvContacts ?? []).map((row) => [normalizeKey(row.phone), row.columns ?? {}]));
       const paramsByContact = new Map(
-        contacts.map((contact) => [
-          contact.id,
-          resolveVariables(
-            payload.variables,
+        contacts.map((contact) => {
+          const sources = [
             contact,
             customValueIndex.get(contact.id),
             dealByContact.get(contact.id),
-            csvByPhone.get(normalizeKey(contact.phone ?? ''))
-          ),
-        ])
+            csvByPhone.get(normalizeKey(contact.phone ?? '')),
+          ] as const;
+          return [
+            contact.id,
+            // Header/button values are frozen alongside the body so a
+            // server-side resume (or a scheduled send) reproduces them.
+            encodeFrozenParams({
+              body: resolveVariables(payload.variables, ...sources),
+              ...resolveExtraParams(payload.variables, ...sources),
+            }),
+          ];
+        })
       );
       const recipientRows = contacts.map((contact) => ({
         broadcast_id: broadcast.id,
@@ -580,14 +623,24 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
 
         const apiRecipients = batch
           .filter((r) => r.contact?.phone)
-          .map((r) => ({
-            phone: r.contact!.phone as string,
-            contact_id: r.contact_id as string,
+          .map((r) => {
             // Read back off the row rather than re-resolved, so this
             // pass and any later resume send identical params.
-            params: Array.isArray(r.template_params) ? r.template_params : [],
-            ...(messageParams ? { messageParams } : {}),
-          }));
+            const frozen = decodeFrozenParams(r.template_params);
+            const perRecipient = {
+              ...(messageParams ?? {}),
+              ...(frozen.headerText ? { headerText: frozen.headerText } : {}),
+              ...(frozen.buttonParams ? { buttonParams: frozen.buttonParams } : {}),
+            };
+            return {
+              phone: r.contact!.phone as string,
+              contact_id: r.contact_id as string,
+              params: frozen.body,
+              ...(Object.keys(perRecipient).length > 0
+                ? { messageParams: perRecipient }
+                : {}),
+            };
+          });
 
         if (apiRecipients.length === 0) continue;
 

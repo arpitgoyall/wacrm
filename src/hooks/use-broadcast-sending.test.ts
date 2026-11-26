@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveVariables } from './use-broadcast-sending';
+import { resolveExtraParams, resolveVariables } from './use-broadcast-sending';
 import type { Contact } from '@/types';
 
 const contact: Contact = {
@@ -29,5 +29,30 @@ describe('resolveVariables fallbacks', () => {
       '2': { type: 'deal', value: 'value', fallback: 'unknown' },
       '3': { type: 'csv_column', value: 'city', fallback: 'elsewhere' },
     }, contact, undefined, { value: 0 }, { city: 'Pune' })).toEqual(['Ada', '0', 'Pune']);
+  });
+});
+
+describe('header and button variables', () => {
+  const variables = {
+    '1': { type: 'field' as const, value: 'name' },
+    header_1: { type: 'static' as const, value: 'Dec batch' },
+    button_2: { type: 'custom_field' as const, value: 'wa-code', fallback: 'none' },
+  };
+
+  it('keeps header/button slots out of the body params', () => {
+    expect(resolveVariables(variables, contact)).toEqual(['Ada']);
+  });
+
+  it('resolves header text and per-button values by position', () => {
+    expect(
+      resolveExtraParams(variables, contact, new Map([['wa-code', 'k7Q2xD']]))
+    ).toEqual({ headerText: 'Dec batch', buttonParams: { 2: 'k7Q2xD' } });
+  });
+
+  it('applies the fallback when a button source is empty', () => {
+    expect(resolveExtraParams(variables, contact, new Map())).toEqual({
+      headerText: 'Dec batch',
+      buttonParams: { 2: 'none' },
+    });
   });
 });

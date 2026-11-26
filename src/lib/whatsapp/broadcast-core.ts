@@ -66,6 +66,8 @@ interface PlannedRecipient {
   contactId: string;
   phone: string;
   params: string[];
+  /** TEXT-header {{1}} value (frozen per recipient). */
+  headerText?: string;
   buttonParams?: Record<number, string>;
 }
 
@@ -302,10 +304,13 @@ export async function deliverBroadcast(
           template: plan.templateRow ?? undefined,
           params: recipient.params,
           messageParams:
-            plan.headerMediaUrl || recipient.buttonParams
+            plan.headerMediaUrl || recipient.headerText || recipient.buttonParams
               ? {
                   ...(plan.headerMediaUrl
                     ? { headerMediaUrl: plan.headerMediaUrl }
+                    : {}),
+                  ...(recipient.headerText
+                    ? { headerText: recipient.headerText }
                     : {}),
                   ...(recipient.buttonParams
                     ? { buttonParams: recipient.buttonParams }

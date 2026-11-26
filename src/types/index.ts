@@ -519,7 +519,11 @@ export interface BroadcastRecipient {
    * server-side resume reproduces the original pass exactly.
    * Added in migration 038; null on rows created before it.
    */
-  template_params?: string[] | null;
+  /** Body params array, or { body, headerText?, buttonParams? } (see broadcast-template-slots). */
+  template_params?:
+    | string[]
+    | { body: string[]; headerText?: string; buttonParams?: Record<number, string> }
+    | null;
   created_at: string;
   contact?: Contact;
 }
