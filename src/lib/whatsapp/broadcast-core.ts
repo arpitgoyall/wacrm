@@ -48,12 +48,16 @@ export interface BroadcastRecipientInput {
   to: string;
   /** Positional body params for the template ({{1}}, {{2}}…). */
   params?: string[];
+  /** Button values by button index (dynamic URL suffix / COPY_CODE). */
+  buttonParams?: Record<number, string>;
 }
 
 export interface CreateBroadcastParams {
   name?: string | null;
   templateName: string;
   templateLanguage?: string | null;
+  /** Media header URL used for every recipient. */
+  headerMediaUrl?: string;
   recipients: BroadcastRecipientInput[];
 }
 
@@ -62,6 +66,7 @@ interface PlannedRecipient {
   contactId: string;
   phone: string;
   params: string[];
+  buttonParams?: Record<number, string>;
 }
 
 export interface BroadcastPlan {
@@ -148,7 +153,12 @@ export async function createBroadcast(
 
   // Resolve each recipient to a contact. Invalid phones are dropped
   // (counted as rejected) rather than aborting the whole broadcast.
-  const resolved: { contactId: string; phone: string; params: string[] }[] = [];
+  const resolved: {
+    contactId: string;
+    phone: string;
+    params: string[];
+    buttonParams?: Record<number, string>;
+  }[] = [];
   let rejected = 0;
   for (const r of recipients) {
     const sanitized = sanitizePhoneForMeta(
@@ -167,6 +177,7 @@ export async function createBroadcast(
       params: Array.isArray(r.params)
         ? r.params.filter((p): p is string => typeof p === 'string')
         : [],
+      buttonParams: r.buttonParams,
     });
   }
 
@@ -238,6 +249,7 @@ export async function createBroadcast(
         contactId: row.contact_id,
         phone: r.phone,
         params: r.params,
+        buttonParams: r.buttonParams,
       };
     }
   );
@@ -251,6 +263,7 @@ export async function createBroadcast(
     phoneNumberId: config.phone_number_id,
     accessToken,
     templateRow,
+    headerMediaUrl: params.headerMediaUrl,
     planned,
     rejected,
   };
@@ -288,7 +301,17 @@ export async function deliverBroadcast(
           language: plan.templateLanguage,
           template: plan.templateRow ?? undefined,
           params: recipient.params,
-          messageParams: plan.headerMediaUrl ? { headerMediaUrl: plan.headerMediaUrl } : undefined,
+          messageParams:
+            plan.headerMediaUrl || recipient.buttonParams
+              ? {
+                  ...(plan.headerMediaUrl
+                    ? { headerMediaUrl: plan.headerMediaUrl }
+                    : {}),
+                  ...(recipient.buttonParams
+                    ? { buttonParams: recipient.buttonParams }
+                    : {}),
+                }
+              : undefined,
         });
         sentMessageId = result.messageId;
         lastError = null;

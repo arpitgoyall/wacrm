@@ -7,8 +7,10 @@
 //     "name": "July promo",                 // optional label
 //     "template_name": "promo_july",        // required, approved template
 //     "template_language": "en_US",         // optional (default en_US)
+//     "header_media_url": "https://…/a.jpg", // optional, media header for everyone
 //     "recipients": [                        // required, 1..1000
-//       { "to": "+14155550123", "params": ["Jane"] },
+//       { "to": "+14155550123", "params": ["Jane"],
+//         "buttons": { "2": "k7Q2xD" } },    // optional, button vars by position
 //       { "to": "+14155550124" }
 //     ]
 //   }
@@ -42,6 +44,7 @@ import {
   deliverBroadcast,
   BroadcastError,
 } from '@/lib/whatsapp/broadcast-core';
+import { parseButtonParams } from '@/lib/whatsapp/button-params';
 
 export async function POST(request: Request) {
   try {
@@ -68,9 +71,14 @@ export async function POST(request: Request) {
         typeof body.template_language === 'string'
           ? body.template_language
           : null,
+      headerMediaUrl:
+        typeof body.header_media_url === 'string' && body.header_media_url.trim()
+          ? body.header_media_url.trim()
+          : undefined,
       recipients: recipients.map((r) => ({
         to: typeof r?.to === 'string' ? r.to : '',
         params: Array.isArray(r?.params) ? r.params : undefined,
+        buttonParams: parseButtonParams(r?.buttons),
       })),
     });
 

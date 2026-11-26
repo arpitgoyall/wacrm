@@ -20,7 +20,10 @@
 //     "template": {                          // required when type=template
 //       "name": "order_update",
 //       "language": "en_US",
-//       "params": ["A123"] | { "body": [...] }   // array = positional body; object = structured
+//       "params": ["A123"] | {                // array = positional body; object = structured:
+//         "body": [...], "headerText": "…", "headerMediaUrl": "https://…",
+//         "buttonParams": { "2": "k7Q2xD" }  // button vars by 0-based position
+//       }
 //     },
 //     "reply_to_message_id": "<uuid>",       // optional, must be in the same conversation
 //     "name": "Jane Doe"                     // optional, names a newly-created contact
@@ -40,6 +43,19 @@ import {
   SendMessageError,
 } from '@/lib/whatsapp/send-message';
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive';
+import { parseButtonParams } from '@/lib/whatsapp/button-params';
+
+/**
+ * Structured template params arrive as untyped JSON. Clean the button
+ * map (string keys, blanks, out-of-range indexes) and accept `buttons`
+ * as an alias for `buttonParams`; everything else passes through.
+ */
+function normalizeStructuredParams(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const { buttons, buttonParams, ...rest } = raw as Record<string, unknown>;
+  const parsed = parseButtonParams(buttonParams ?? buttons);
+  return parsed ? { ...rest, buttonParams: parsed } : rest;
+}
 
 export async function POST(request: Request) {
   try {
@@ -72,10 +88,11 @@ export async function POST(request: Request) {
           (p): p is string => typeof p === 'string'
         )
       : undefined;
-    const templateMessageParams =
+    const templateMessageParams = normalizeStructuredParams(
       template?.params && !Array.isArray(template.params)
         ? template.params
-        : undefined;
+        : undefined
+    );
 
     // Validate the message shape BEFORE resolveConversationByPhone
     // finds-or-creates a contact + conversation, so a bad payload 400s

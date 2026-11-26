@@ -54,6 +54,47 @@ const cursor = z
   .optional()
   .describe('Opaque pagination cursor from a previous response.');
 
+interface McpTemplateArgs {
+  name: string;
+  language: string;
+  params?: string[];
+  header_text?: string;
+  header_media_url?: string;
+  buttons?: Record<string, string>;
+}
+
+/**
+ * Maps the MCP `send_message` args onto the REST body. A template with
+ * only body params keeps the legacy positional-array shape; once a
+ * header or button value is given, `params` becomes the structured
+ * object the send core understands (body / headerText / headerMediaUrl
+ * / buttonParams).
+ */
+export function toApiMessageBody<T extends object>(
+  args: T & { template?: McpTemplateArgs }
+): Omit<T, 'template'> & { template?: Record<string, unknown> } {
+  const { template, ...rest } = args;
+  if (!template) return rest;
+
+  const { name, language, params, header_text, header_media_url, buttons } =
+    template;
+  const hasStructured =
+    header_text !== undefined ||
+    header_media_url !== undefined ||
+    (buttons !== undefined && Object.keys(buttons).length > 0);
+
+  if (!hasStructured) {
+    return { ...rest, template: { name, language, params } };
+  }
+
+  const structured: Record<string, unknown> = {};
+  if (params?.length) structured.body = params;
+  if (header_text !== undefined) structured.headerText = header_text;
+  if (header_media_url !== undefined) structured.headerMediaUrl = header_media_url;
+  if (buttons && Object.keys(buttons).length > 0) structured.buttonParams = buttons;
+  return { ...rest, template: { name, language, params: structured } };
+}
+
 export function registerTools(
   server: McpServer,
   api: ApiDispatcher,
@@ -260,7 +301,24 @@ export function registerTools(
               params: z
                 .array(z.string())
                 .optional()
-                .describe('Positional body variables.'),
+                .describe('Positional body variables: ["Riya"] fills body {{1}}.'),
+              header_text: z
+                .string()
+                .optional()
+                .describe('Value for a TEXT header that has a {{1}} variable.'),
+              header_media_url: z
+                .string()
+                .url()
+                .optional()
+                .describe(
+                  'Public URL for an IMAGE/VIDEO/DOCUMENT header, overriding the template default.'
+                ),
+              buttons: z
+                .record(z.string(), z.string())
+                .optional()
+                .describe(
+                  'Button variables keyed by the button\'s 0-based position in the template, e.g. {"2": "k7Q2xD"} fills the {{1}} suffix of a dynamic URL button at position 2, or sets a COPY_CODE button\'s code. Quick-reply and static URL buttons need no value.'
+                ),
             })
             .optional()
             .describe('Required when type is "template".'),
@@ -268,7 +326,7 @@ export function registerTools(
         },
         annotations: { ...WRITE, title: 'Send WhatsApp message' },
       },
-      handle(async (args) => api.sendMessage(args))
+      handle(async (args) => api.sendMessage(toApiMessageBody(args)))
     );
     note('send_message');
   }
@@ -286,11 +344,27 @@ export function registerTools(
           template_language: z
             .string()
             .describe('Language code, e.g. "en_US".'),
+          header_media_url: z
+            .string()
+            .url()
+            .optional()
+            .describe(
+              'Public URL for an IMAGE/VIDEO/DOCUMENT header, used for every recipient.'
+            ),
           recipients: z
             .array(
               z.object({
                 to: z.string().describe('Recipient phone in E.164 format.'),
-                params: z.array(z.string()).optional(),
+                params: z
+                  .array(z.string())
+                  .optional()
+                  .describe('Positional body variables for this recipient.'),
+                buttons: z
+                  .record(z.string(), z.string())
+                  .optional()
+                  .describe(
+                    'This recipient\'s button variables keyed by 0-based button position, e.g. {"2": "k7Q2xD"} for a dynamic URL button.'
+                  ),
               })
             )
             .min(1)
